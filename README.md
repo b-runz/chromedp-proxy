@@ -30,7 +30,7 @@ originally written for debugging wireline problems/issues with the
 Install in the usual Go way:
 
 ```sh
-$ go get -u github.com/chromedp/chromedp-proxy
+$ go get -u github.com/b-runz/chromedp-proxy
 ```
 
 ## Using
@@ -49,19 +49,10 @@ external address/port:
 $ chromedp-proxy -l 192.168.1.10:9222
 ```
 
-By default, `chromedp-proxy` logs to both `stdout` and to
-`$PWD/logs/cdp-<id>.log`, but that can be changed through flags:
-
-```sh
-# only log to stdout
-$ chromedp-proxy -n
-
-# or only log to stdout by specifying an empty log name
-$ chromedp-proxy -log ''
-
-# log to /var/log/cdp/session-<id>.log
-$ chromedp-proxy -log '/var/log/cdp/session-%s.log'
-```
+Requests to the remote are made with the remote address as the `Host` header,
+and the `webSocketDebuggerUrl` fields in the DevTools HTTP endpoints (`/json*`)
+are rewritten to the address the client connected to, so clients are always
+handed a URL they can actually dial.
 
 ### Command-line options
 
@@ -70,9 +61,6 @@ $ ./chromedp-proxy -help
 Usage of ./chromedp-proxy:
   -l string
     	listen address (default "localhost:9223")
-  -log string
-    	log file mask (default "logs/cdp-%s.log")
-  -n	disable logging to file
   -r string
     	remote address (default "localhost:9222")
 ```

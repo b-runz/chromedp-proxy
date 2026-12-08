@@ -9,16 +9,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path"
+	"strconv"
+	"strings"
 
 	"github.com/gorilla/websocket"
 )
@@ -43,10 +47,32 @@ func run(ctx context.Context, listen, remote string) error {
 	})
 	director := simplep.Director
 	simplep.Director = func(outreq *http.Request) {
+		clientHost := outreq.Host
 		director(outreq)
 		outreq.Host = remote
+		*outreq = *outreq.WithContext(context.WithValue(outreq.Context(), ctxClientHost, clientHost))
+	}
+	simplep.ModifyResponse = func(res *http.Response) error {
+		if !strings.HasPrefix(res.Request.URL.Path, "/json") {
+			return nil
+		}
+		clientHost, _ := res.Request.Context().Value(ctxClientHost).(string)
+		if clientHost == "" {
+			clientHost = listen
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		out := rewriteDebuggerURLs(body, clientHost)
+		res.Body = io.NopCloser(bytes.NewReader(out))
+		res.ContentLength = int64(len(out))
+		res.Header.Set("Content-Length", strconv.Itoa(len(out)))
+		return nil
 	}
 	mux.Handle("/json", simplep)
+	mux.Handle("/json/", simplep)
 	mux.Handle("/", simplep)
 	mux.HandleFunc("/devtools/", func(res http.ResponseWriter, req *http.Request) {
 		id := path.Base(req.URL.Path)
@@ -78,6 +104,12 @@ func run(ctx context.Context, listen, remote string) error {
 	})
 	return http.ListenAndServe(listen, mux)
 }
+
+// ctxClientHost carries the Host header the client originally sent, which is
+// the address the client can actually reach us on.
+type ctxKey int
+
+const ctxClientHost ctxKey = iota
 
 const (
 	incomingBufferSize = 10 * 1024 * 1024
@@ -144,4 +176,43 @@ func checkVersion(ctx context.Context, remote string) ([]byte, error) {
 		return nil, fmt.Errorf("expected json result: %w", err)
 	}
 	return body, nil
+}
+
+// rewriteDebuggerURLs rewrites the authority of every webSocketDebuggerUrl in
+// a DevTools JSON response to addr, the address the client actually connected
+// to. Chrome derives that URL from the Host header it received, which this
+// proxy overwrites with the remote address, so without this rewrite clients
+// are handed a URL pointing at the proxy's upstream (e.g. 127.0.0.1:9223)
+// instead of the proxy itself.
+func rewriteDebuggerURLs(body []byte, addr string) []byte {
+	var raw any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return body
+	}
+	rewrite := func(v any) any {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return v
+		}
+		if s, ok := m["webSocketDebuggerUrl"].(string); ok {
+			if u, err := url.Parse(s); err == nil && u.Host != "" {
+				u.Host = addr
+				m["webSocketDebuggerUrl"] = u.String()
+			}
+		}
+		return m
+	}
+	switch t := raw.(type) {
+	case map[string]any:
+		raw = rewrite(t)
+	case []any:
+		for i, e := range t {
+			t[i] = rewrite(e)
+		}
+	}
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return body
+	}
+	return out
 }
